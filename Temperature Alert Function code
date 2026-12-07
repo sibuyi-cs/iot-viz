@@ -1,0 +1,53 @@
+
+const d = msg.payload || {};
+
+const temperature = Number(
+    d.temperature ?? d.tempC
+);
+
+const device = d.device_name || "Unknown Device";
+
+const threshold = 28;
+
+// Check valid temperature
+if (!Number.isFinite(temperature)) {
+    node.warn("Temperature value is missing or invalid");
+    return null;
+}
+
+// Store alarm state separately for each device
+const alarmKey = "alarm_" + device;
+const previousAlarm = context.get(alarmKey) || false;
+
+// Temperature is high
+if (temperature >= threshold) {
+
+    // Send email only when alarm first activates
+    if (!previousAlarm) {
+
+        context.set(alarmKey, true);
+
+        msg.to = env.get("ALERT_EMAIL");
+
+        msg.topic = "SMART FARM TEMPERATURE ALERT";
+
+        msg.payload =
+            "SMART FARM TEMPERATURE WARNING\n\n" +
+            "Device: " + device + "\n" +
+            "Temperature: " + temperature + " °C\n" +
+            "Alert threshold: " + threshold + " °C\n\n" +
+            "WARNING: Temperature has reached the alert level.\n" +
+            "Please investigate the sensor location.\n\n" +
+            "Smart Farm Monitoring System";
+
+        return msg;
+    }
+
+    // Alarm already active: prevent repeated emails
+    return null;
+}
+
+// Reset alarm when temperature drops below threshold
+context.set(alarmKey, false);
+
+return null;
