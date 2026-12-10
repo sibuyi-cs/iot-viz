@@ -1,0 +1,206 @@
+[
+    {
+        "id": "tab-desk-ws",
+        "type": "tab",
+        "label": "MQTT to desk",
+        "disabled": false,
+        "info": "MQTT uplink in, WebSocket out to the separate dashboard. The page lives in the dashboard folder and is not served by this flow."
+    },
+    {
+        "id": "broker-local",
+        "type": "mqtt-broker",
+        "name": "Local Mosquitto",
+        "broker": "127.0.0.1",
+        "port": 1883,
+        "tls": "",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": 4,
+        "keepalive": 60,
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "ws-listen",
+        "type": "websocket-listener",
+        "path": "/ws/readings",
+        "wholemsg": "false"
+    },
+    {
+        "id": "note-path",
+        "type": "comment",
+        "z": "tab-desk-ws",
+        "name": "MQTT in, WebSocket out",
+        "info": "Subscribe: v3/lab-app@ttn/devices/soil-node-01/up. This broker is 127.0.0.1:1883 for a local Mosquitto. For The Things Stack, change the broker to eu1.cloud.thethings.network, port 8883, TLS on. Username lab-app@ttn. Put the API key in the broker credential, not in the flow. The dashboard is a separate page. It listens on ws://127.0.0.1:1880/ws/readings.",
+        "x": 240,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "mqtt-in",
+        "type": "mqtt in",
+        "z": "tab-desk-ws",
+        "name": "TTN uplink",
+        "topic": "v3/lab-app@ttn/devices/soil-node-01/up",
+        "qos": "0",
+        "datatype": "auto-detect",
+        "broker": "broker-local",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 190,
+        "y": 140,
+        "wires": [
+            [
+                "fn-reading"
+            ]
+        ]
+    },
+    {
+        "id": "ws-in",
+        "type": "websocket in",
+        "z": "tab-desk-ws",
+        "name": "Dashboard hello",
+        "server": "ws-listen",
+        "client": "",
+        "x": 200,
+        "y": 220,
+        "wires": [
+            [
+                "fn-reading"
+            ]
+        ]
+    },
+    {
+        "id": "fn-reading",
+        "type": "function",
+        "z": "tab-desk-ws",
+        "name": "Flatten uplink",
+        "func": "let body = msg.payload;\nif (Buffer.isBuffer(body)) body = body.toString(\"utf8\");\nif (typeof body === \"string\") {\n    try { body = JSON.parse(body); }\n    catch (err) {\n        node.warn(\"Ignored a payload that was not JSON\");\n        return null;\n    }\n}\nif (!body || typeof body !== \"object\") return null;\n\nif (body.type === \"hello\") {\n    const latest = flow.get(\"latest\");\n    if (!latest) return null;\n    msg.payload = latest;\n    return msg;\n}\n\nif (body.uplink_message) {\n    const up = body.uplink_message;\n    const decoded = up.decoded_payload || {};\n    const rx = (up.rx_metadata && up.rx_metadata[0]) || {};\n    const ids = body.end_device_ids || {};\n    const lora = up.settings && up.settings.data_rate && up.settings.data_rate.lora;\n    body = {\n        deviceName: ids.device_id,\n        devEui: ids.dev_eui,\n        tempC: decoded.tempC,\n        humidityPct: decoded.humidityPct,\n        batteryPct: decoded.batteryPct,\n        counter: decoded.counter != null ? decoded.counter : up.f_cnt,\n        rssi: rx.rssi,\n        snr: rx.snr,\n        sf: lora ? lora.spreading_factor : undefined,\n        frequencyHz: up.settings ? Number(up.settings.frequency) : undefined,\n        fPort: up.f_port,\n        receivedAt: up.received_at || body.received_at,\n        alarm: decoded.alarm\n    };\n}\n\nconst tempC = Number(body.tempC);\nconst humidityPct = Number(body.humidityPct);\nconst batteryPct = Number(body.batteryPct);\nif (!Number.isFinite(tempC) || !Number.isFinite(humidityPct) || !Number.isFinite(batteryPct)) {\n    node.warn(\"Reading needs numeric tempC, humidityPct and batteryPct\");\n    return null;\n}\n\nconst previous = flow.get(\"latest\") || {};\nconst receivedAt = body.receivedAt && !Number.isNaN(Date.parse(body.receivedAt))\n    ? new Date(body.receivedAt).toISOString()\n    : new Date().toISOString();\nconst reading = {\n    deviceName: body.deviceName || previous.deviceName || \"soil-node-01\",\n    devEui: body.devEui || previous.devEui || \"70B3D57ED0000001\",\n    tempC: Math.round(tempC * 100) / 100,\n    humidityPct: Math.round(humidityPct * 10) / 10,\n    batteryPct: Math.round(batteryPct),\n    counter: Number.isFinite(Number(body.counter)) ? Number(body.counter) : Number(previous.counter || 0) + 1,\n    rssi: Number.isFinite(Number(body.rssi)) ? Number(body.rssi) : (previous.rssi != null ? previous.rssi : -48),\n    snr: Number.isFinite(Number(body.snr)) ? Number(body.snr) : (previous.snr != null ? previous.snr : 9.5),\n    sf: Number.isFinite(Number(body.sf)) ? Number(body.sf) : (previous.sf != null ? previous.sf : 7),\n    frequencyHz: Number.isFinite(Number(body.frequencyHz)) ? Number(body.frequencyHz) : (previous.frequencyHz != null ? previous.frequencyHz : 868100000),\n    fPort: Number.isFinite(Number(body.fPort)) ? Number(body.fPort) : (previous.fPort != null ? previous.fPort : 2),\n    receivedAt: receivedAt,\n    alarm: Boolean(body.alarm) || tempC >= 28\n};\nflow.set(\"latest\", reading);\nmsg.payload = reading;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 460,
+        "y": 180,
+        "wires": [
+            [
+                "json-out",
+                "debug-reading"
+            ]
+        ]
+    },
+    {
+        "id": "json-out",
+        "type": "json",
+        "z": "tab-desk-ws",
+        "name": "",
+        "property": "payload",
+        "action": "",
+        "pretty": false,
+        "x": 680,
+        "y": 140,
+        "wires": [
+            [
+                "ws-out"
+            ]
+        ]
+    },
+    {
+        "id": "ws-out",
+        "type": "websocket out",
+        "z": "tab-desk-ws",
+        "name": "Broadcast /ws/readings",
+        "server": "ws-listen",
+        "client": "",
+        "x": 900,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "debug-reading",
+        "type": "debug",
+        "z": "tab-desk-ws",
+        "name": "reading",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 680,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "get-latest",
+        "type": "http in",
+        "z": "tab-desk-ws",
+        "name": "GET /api/latest",
+        "url": "/api/latest",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 320,
+        "wires": [
+            [
+                "fn-latest"
+            ]
+        ]
+    },
+    {
+        "id": "fn-latest",
+        "type": "function",
+        "z": "tab-desk-ws",
+        "name": "Latest reading",
+        "func": "const latest = flow.get(\"latest\");\nif (!latest) {\n    msg.statusCode = 404;\n    msg.payload = { error: \"No reading yet\" };\n    return msg;\n}\nmsg.statusCode = 200;\nmsg.payload = latest;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 440,
+        "y": 280,
+        "wires": [
+            [
+                "http-latest-out"
+            ]
+        ]
+    },
+    {
+        "id": "http-latest-out",
+        "type": "http response",
+        "z": "tab-desk-ws",
+        "name": "Latest JSON",
+        "statusCode": "",
+        "headers": {},
+        "x": 660,
+        "y": 320,
+        "wires": []
+    }
+]
